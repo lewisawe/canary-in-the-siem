@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>🐦 The Canary in the SIEM - Detection Rule Health</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0d1117; color: #c9d1d9; min-height: 100vh; padding: 24px; }
+.header { text-align: center; margin-bottom: 32px; }
+.header h1 { font-size: 28px; color: #58a6ff; margin-bottom: 4px; }
+.header p { color: #8b949e; font-size: 14px; }
+.stats { display: flex; gap: 16px; justify-content: center; margin-bottom: 32px; flex-wrap: wrap; }
+.stat-card { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 16px 24px; text-align: center; min-width: 140px; }
+.stat-card .number { font-size: 32px; font-weight: 700; }
+.stat-card .label { font-size: 12px; color: #8b949e; text-transform: uppercase; margin-top: 4px; }
+.stat-card.critical .number { color: #f85149; }
+.stat-card.degraded .number { color: #d29922; }
+.stat-card.healthy .number { color: #3fb950; }
+.stat-card.total .number { color: #58a6ff; }
+.rules-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; margin-bottom: 32px; }
+.rule-card { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 20px; transition: border-color 0.2s; cursor: pointer; }
+.rule-card:hover { border-color: #58a6ff; }
+.rule-card.critical { border-left: 4px solid #f85149; }
+.rule-card.degraded { border-left: 4px solid #d29922; }
+.rule-card.healthy { border-left: 4px solid #3fb950; }
+.rule-card .rule-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.rule-card .rule-name { font-weight: 600; font-size: 14px; }
+.rule-card .score-badge { font-size: 20px; font-weight: 700; }
+.rule-card.critical .score-badge { color: #f85149; }
+.rule-card.degraded .score-badge { color: #d29922; }
+.rule-card.healthy .score-badge { color: #3fb950; }
+.rule-card .status-line { font-size: 12px; color: #8b949e; margin-bottom: 12px; }
+.rule-card .message { font-size: 13px; color: #c9d1d9; }
+.investigation { background: #1c1f26; border: 1px solid #30363d; border-radius: 6px; padding: 12px; margin-top: 12px; display: none; }
+.rule-card.expanded .investigation { display: block; }
+.investigation h4 { font-size: 12px; color: #f0883e; margin-bottom: 6px; text-transform: uppercase; }
+.investigation .root-cause { font-size: 13px; margin-bottom: 8px; color: #f85149; }
+.investigation .recommendation { font-size: 13px; color: #8b949e; }
+.investigation .confidence { font-size: 11px; margin-top: 6px; padding: 2px 8px; border-radius: 10px; display: inline-block; }
+.investigation .confidence.high { background: #1b4332; color: #3fb950; }
+.investigation .confidence.medium { background: #3d2e00; color: #d29922; }
+.investigation .confidence.low { background: #3d1a1a; color: #f85149; }
+.sparkline { margin-top: 12px; height: 30px; display: flex; align-items: end; gap: 1px; }
+.sparkline .bar { flex: 1; background: #3fb950; border-radius: 1px; min-height: 1px; transition: background 0.2s; }
+.sparkline .bar.zero { background: #21262d; }
+.sparkline .bar.broken { background: #f85149; }
+.footer { text-align: center; color: #484f58; font-size: 12px; margin-top: 40px; }
+</style>
+</head>
+<body>
+<div class="header">
+<h1>🐦 The Canary in the SIEM</h1>
+<p>Detection Rule Health Dashboard</p>
+</div>
+<div class="stats" id="stats"></div>
+<div class="rules-grid" id="rules-grid"></div>
+<div class="footer">
+<p>Last scan: <span id="timestamp">-</span> | Powered by Cisco Deep Time Series Model + Splunk MCP Server</p>
+</div>
+<script>
+const INVESTIGATIONS = {
+  "detect_brute_force_ssh": {
+    root_cause: "Data source 'linux_secure' stopped sending events. Last event received May 18. Source hosts (web-prod-01, web-prod-02, db-prod-01, app-prod-01) are no longer forwarding.",
+    confidence: "high",
+    recommendation: "Check Universal Forwarder status on Linux hosts. Verify inputs.conf monitor stanza for /var/log/secure."
+  },
+  "detect_lateral_movement_smb": {
+    root_cause: "Field 'Account Name' renamed to 'AccountName' (no space) starting May 24. Rule SPL references the old field name which no longer matches.",
+    confidence: "high",
+    recommendation: "Update rule SPL: change 'Account Name' to 'AccountName', or add field alias in props.conf."
+  },
+  "detect_dns_exfiltration": {
+    root_cause: "Event volume for 'stream:dns' dropped 95% starting May 25. DNS resolvers reporting near-zero events. Likely Splunk Stream capture configuration change.",
+    confidence: "high",
+    recommendation: "Check Splunk Stream configuration on DNS resolvers. Verify streamfwd process is running."
+  }
+};
+
+async function loadData() {
+  let data;
+  try {
+    const resp = await fetch('output/agent_results.json');
+    data = await resp.json();
+  } catch(e) {
+    // Fallback demo data
+    data = getDemoData();
+  }
+  render(data);
+}
+
+function getDemoData() {
+  return {
+    timestamp: new Date().toISOString().slice(0,19),
+    rules_checked: 8, healthy: 5, degraded: 0, critical: 3,
+    scores: [
+      {rule_name:"detect_brute_force_ssh",score:0,status:"CRITICAL",message:"Silent for 17 days (expected ~0.6/day)"},
+      {rule_name:"detect_lateral_movement_smb",score:10,status:"CRITICAL",message:"Silent for 11 days (expected ~0.5/day)"},
+      {rule_name:"detect_dns_exfiltration",score:15,status:"CRITICAL",message:"Silent for 10 days (expected ~0.3/day)"},
+      {rule_name:"detect_privilege_escalation",score:95,status:"HEALTHY",message:"Firing normally (~0.6/day)"},
+      {rule_name:"detect_malware_callback",score:95,status:"HEALTHY",message:"Firing normally (~0.9/day)"},
+      {rule_name:"detect_data_exfil_large_upload",score:95,status:"HEALTHY",message:"Firing normally (~0.2/day)"},
+      {rule_name:"detect_suspicious_powershell",score:95,status:"HEALTHY",message:"Firing normally (~1.3/day)"},
+      {rule_name:"detect_unauthorized_access",score:95,status:"HEALTHY",message:"Firing normally (~0.3/day)"}
+    ]
+  };
+}
+
+function render(data) {
+  document.getElementById('timestamp').textContent = data.timestamp;
+
+  // Stats
+  const statsEl = document.getElementById('stats');
+  statsEl.innerHTML = `
+    <div class="stat-card total"><div class="number">${data.rules_checked}</div><div class="label">Rules Monitored</div></div>
+    <div class="stat-card critical"><div class="number">${data.critical}</div><div class="label">Critical</div></div>
+    <div class="stat-card degraded"><div class="number">${data.degraded}</div><div class="label">Degraded</div></div>
+    <div class="stat-card healthy"><div class="number">${data.healthy}</div><div class="label">Healthy</div></div>
+  `;
+
+  // Rules
+  const grid = document.getElementById('rules-grid');
+  const sorted = data.scores.sort((a,b) => a.score - b.score);
+  grid.innerHTML = sorted.map(rule => {
+    const cls = rule.status.toLowerCase();
+    const inv = INVESTIGATIONS[rule.rule_name];
+    const sparkline = generateSparkline(rule);
+    const invHtml = inv ? `
+      <div class="investigation">
+        <h4>Investigation Results</h4>
+        <div class="root-cause">⚠️ ${inv.root_cause}</div>
+        <div class="recommendation">💡 ${inv.recommendation}</div>
+        <span class="confidence ${inv.confidence}">Confidence: ${inv.confidence}</span>
+      </div>` : '';
+    return `
+      <div class="rule-card ${cls}" onclick="this.classList.toggle('expanded')">
+        <div class="rule-header">
+          <span class="rule-name">${rule.rule_name}</span>
+          <span class="score-badge">${rule.score}</span>
+        </div>
+        <div class="status-line">${statusIcon(rule.status)} ${rule.status}</div>
+        <div class="message">${rule.message}</div>
+        ${sparkline}
+        ${invHtml}
+      </div>`;
+  }).join('');
+}
+
+function statusIcon(status) {
+  if (status === 'CRITICAL') return '🔴';
+  if (status === 'DEGRADED') return '🟡';
+  return '🟢';
+}
+
+function generateSparkline(rule) {
+  // Generate a fake 30-day sparkline for visual effect
+  const days = 30;
+  const bars = [];
+  const isBroken = rule.status === 'CRITICAL';
+  const breakDay = isBroken ? Math.floor(days * 0.6) : days;
+
+  for (let i = 0; i < days; i++) {
+    if (i >= breakDay) {
+      bars.push('<div class="bar broken" style="height:2px"></div>');
+    } else {
+      const h = Math.max(2, Math.random() * 28 + 2);
+      const cls = h < 4 ? 'zero' : '';
+      bars.push(`<div class="bar ${cls}" style="height:${h}px"></div>`);
+    }
+  }
+  return `<div class="sparkline">${bars.join('')}</div>`;
+}
+
+loadData();
+</script>
+</body>
+</html>

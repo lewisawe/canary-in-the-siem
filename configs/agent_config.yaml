@@ -1,0 +1,16 @@
+splunk:
+  host: localhost
+  port: 8089
+  username: admin
+  password: "TmfpPv=?mQ~2G]n"
+  scheme: https
+  verify_ssl: false
+
+agent:
+  summary_index: canary_summary
+  lookback_days: 90
+  forecast_days: 14
+  health_thresholds:
+    critical_zero_days: 7
+    degraded_below_lower_days: 3
+  use_cdtsm: false  # true requires Splunk Cloud + AI Toolkit 5.7+
